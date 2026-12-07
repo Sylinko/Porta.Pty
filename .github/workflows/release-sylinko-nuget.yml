@@ -52,16 +52,7 @@ jobs:
           merge-multiple: true
       - name: Resolve package version
         id: version
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
-          $run = Invoke-RestMethod "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" -Headers $headers
-          $version = ./scripts/get-package-version.ps1 -RunCreatedAt $run.created_at -RunNumber $env:GITHUB_RUN_NUMBER
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "NuGet package version: **$version** (original run creation date in UTC)." >> $env:GITHUB_STEP_SUMMARY
+        uses: Sylinko/nuget-feed/version@v1
       - name: Pack packages
         shell: pwsh
         env:

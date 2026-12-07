@@ -3,10 +3,11 @@
 `release-sylinko-nuget.yml` publishes Porta.Pty and Porta.Pty.Native under their
 original IDs.
 
-The release workflow generates a stable package version as
-`999.YYYYMMDD.<github.run_number>`, for example `999.20261001.42`. The date
+The release workflow uses `Sylinko/nuget-feed/version@v1` to generate a rerun-stable package version as
+`999.YYYYMMDD.<github.run_number>-sylinko`, for example `999.20261001.42-sylinko`. The date
 comes from the original workflow run's creation time in UTC. All packages and
 platforms from that run share the same version, including when jobs are rerun.
+The suffix is a NuGet prerelease label and remains part of the global cache identity.
 Run numbers belong to this workflow; keep one publishing workflow per package.
 Trigger it through workflow_dispatch (no version input), or push a `publish-*`
 source tag. The generated version is written to the workflow summary, and the
