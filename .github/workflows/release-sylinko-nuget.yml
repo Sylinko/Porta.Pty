@@ -16,7 +16,7 @@ jobs:
         include:
           - runner: ubuntu-22.04
             platform: linux
-          - runner: macos-15
+          - runner: xcode-27
             platform: osx
     runs-on: ${{ matrix.runner }}
     steps:
@@ -88,7 +88,7 @@ jobs:
             rid: linux-arm64
           - runner: macos-15-intel
             rid: osx-x64
-          - runner: macos-15
+          - runner: xcode-27
             rid: osx-arm64
     runs-on: ${{ matrix.runner }}
     steps:

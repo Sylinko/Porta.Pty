@@ -23,7 +23,7 @@ publish it. Package release versions do not change assembly or file versions.
 Configure `SYLINKO_NUGET_FEED_TOKEN` as in Sylinko/Microsoft.ML and register both
 original IDs in Sylinko/nuget-feed before the first run.
 
-The workflow builds all four Unix native libraries, then runs
+The macOS ARM64 jobs use `xcode-27`; native libraries retain the macOS 12.0 deployment target. The workflow builds all four Unix native libraries, then runs
 `scripts/pack-sylinko.ps1`. That script builds three AnyCPU managed implementations,
 checks their public API consistency and creates packages with a shared reference
 assembly, OS-specific runtime assemblies and architecture-specific native assets.
