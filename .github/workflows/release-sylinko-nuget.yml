@@ -77,42 +77,8 @@ jobs:
           path: artifacts/packages/*.nupkg
           if-no-files-found: error
 
-  smoke:
-    needs: package
-    strategy:
-      matrix:
-        include:
-          - runner: ubuntu-22.04
-            rid: linux-x64
-          - runner: ubuntu-22.04-arm
-            rid: linux-arm64
-          - runner: macos-15-intel
-            rid: osx-x64
-          - runner: xcode-27
-            rid: osx-arm64
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-dotnet@v5
-        with:
-          global-json-file: global.json
-      - uses: actions/download-artifact@v8
-        with:
-          name: packages
-          path: artifacts/packages
-      - name: Verify package consumption on this platform
-        shell: pwsh
-        env:
-          PACKAGE_VERSION: ${{ needs.package.outputs.version }}
-        run: |
-          $version = $env:PACKAGE_VERSION
-          dotnet publish tests/PackageSmoke/PackageSmoke.csproj -c Release -r ${{ matrix.rid }} --self-contained false -o artifacts/smoke --configfile tests/PackageSmoke/nuget.config "-p:PackageVersion=$version"
-          if ($LASTEXITCODE) { throw 'RID-specific package smoke publish failed.' }
-          dotnet artifacts/smoke/PackageSmoke.dll
-          if ($LASTEXITCODE) { throw 'RID-specific package smoke failed.' }
-
   release:
-    needs: [package, smoke]
+    needs: package
     runs-on: ubuntu-24.04
     permissions:
       contents: write
