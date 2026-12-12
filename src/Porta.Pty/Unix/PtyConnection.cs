@@ -86,9 +86,27 @@ internal abstract class PtyConnection : IPtyConnection
             isDisposed = true;
         }
 
-        ReaderStream?.Dispose();
-        WriterStream?.Dispose();
-        controllerOwner.Dispose();
+        try
+        {
+            DisposeStreamSafely(ReaderStream);
+            DisposeStreamSafely(WriterStream);
+        }
+        finally
+        {
+            controllerOwner.Dispose();
+        }
+    }
+
+    private static void DisposeStreamSafely(Stream? stream)
+    {
+        try
+        {
+            stream?.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // Ignore stream teardown errors when the PTY was forcibly closed or terminated.
+        }
     }
 
     /// <inheritdoc />

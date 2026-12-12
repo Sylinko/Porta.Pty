@@ -18,7 +18,7 @@ internal sealed class PtyStream : FileStream
     /// <param name="fd">The fd to connect the stream to.</param>
     /// <param name="fileAccess">The access permissions to set on the fd.</param>
     public PtyStream(int fd, FileAccess fileAccess)
-        : base(new SafeFileHandle(fd, false), fileAccess, 1024, false)
+        : base(new SafeFileHandle(fd, false), fileAccess, 0, false)
     {
     }
 

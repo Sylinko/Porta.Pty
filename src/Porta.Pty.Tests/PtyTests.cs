@@ -248,7 +248,7 @@ public class PtyTests
             Environment = new Dictionary<string, string>(),
         };
 
-        await Assert.ThrowsAsync<ArgumentNullException>(() => PtyProvider.SpawnAsync(options, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => PtyProvider.SpawnAsync(options, CancellationToken.None));
     }
 
     [Test]
@@ -262,7 +262,7 @@ public class PtyTests
             Environment = new Dictionary<string, string>(),
         };
 
-        await Assert.ThrowsAsync<ArgumentNullException>(() => PtyProvider.SpawnAsync(options, CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => PtyProvider.SpawnAsync(options, CancellationToken.None));
     }
 
     [Test]
@@ -354,6 +354,68 @@ public class PtyTests
             Task.Run(() => terminal.Dispose()));
 
         Assert.That(terminal.WaitForExit(5000), Is.True, "Root process should exit after concurrent Kill/Dispose.");
+    }
+
+    [Test]
+    public async Task Dispose_AfterBlockedWriteInterruptedByKill_DoesNotThrow()
+    {
+        var command = IsWindows
+            ? "powershell -NoProfile -Command \"Start-Sleep -Seconds 90\""
+            : "sleep 90";
+
+        var terminal = await PtyProvider.SpawnAsync(CreateShellCommandOptions("DisposeAfterBlockedWriteTest", command), CancellationToken.None);
+        using var drainCts = new CancellationTokenSource();
+        var drainTask = Task.Run(() =>
+        {
+            var buffer = new byte[4096];
+            try
+            {
+                while (!drainCts.IsCancellationRequested && terminal.ReaderStream.Read(buffer, 0, buffer.Length) > 0)
+                {
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+            {
+                // Expected once the PTY closes or is disposed.
+            }
+        });
+
+        var line = new byte[128];
+        Array.Fill(line, (byte)'x');
+        line[^1] = (byte)'\n';
+
+        var writeTask = Task.Run(() =>
+        {
+            // Canonical PTY mode blocks write(2) once lines fill the kernel input queue (~1 KB on macOS).
+            for (var i = 0; i < 1024; i++)
+            {
+                terminal.WriterStream.Write(line);
+                terminal.WriterStream.Flush();
+            }
+        });
+
+        await Task.Delay(250);
+        if (!IsWindows)
+        {
+            Assert.That(writeTask.IsCompleted, Is.False, "Writer should be blocked in the kernel PTY input queue before Kill().");
+        }
+
+        terminal.Kill();
+
+        try
+        {
+            await writeTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // Expected once Kill() closes the slave end while writing.
+        }
+
+        Assert.That(terminal.WaitForExit(5000), Is.True, "Root process should exit promptly after Kill().");
+        Assert.DoesNotThrow(() => terminal.Dispose());
+
+        await drainCts.CancelAsync();
+        await Task.WhenAny(drainTask, Task.Delay(1000));
     }
 
     private static async Task WaitForProcessExitAsync(int pid, TimeSpan timeout)
