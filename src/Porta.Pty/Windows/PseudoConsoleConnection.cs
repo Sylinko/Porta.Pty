@@ -7,6 +7,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using Windows.Win32;
 using Windows.Win32.System.Console;
 using Microsoft.Win32.SafeHandles;
 
@@ -121,7 +122,32 @@ internal sealed class PseudoConsoleConnection : IPtyConnection
     /// <inheritdoc />
     public void Kill()
     {
-        _process.Kill();
+        lock (_disposeLock)
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            var jobObjectHandle = _handles?.JobObjectHandle;
+            if (jobObjectHandle is { IsInvalid: false, IsClosed: false } &&
+                PInvoke.TerminateJobObject(jobObjectHandle, 1))
+            {
+                return;
+            }
+
+            try
+            {
+                if (!_process.HasExited)
+                {
+                    _process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+            {
+                // Process already exited or cannot be terminated further.
+            }
+        }
     }
 
     /// <inheritdoc />

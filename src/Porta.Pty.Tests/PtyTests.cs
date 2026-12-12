@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Porta.Pty.Tests;
 
@@ -307,6 +308,65 @@ public class PtyTests
 
         var exitCode = terminal.ExitCode;
         Assert.That(exitCode, Is.GreaterThanOrEqualTo(0), $"Exit code should be non-negative, was {exitCode}");
+    }
+
+    [Test]
+    public async Task Kill_WithSighupIgnoringGrandchild_TerminatesEntireProcessTree()
+    {
+        var command = IsWindows
+            ? "powershell -NoProfile -Command \"$p=(Get-Process -Id $PID).Path; Write-Output ('child='+$PID); & $p -NoProfile -Command 'Write-Output (''grandchild='' + $PID); Start-Sleep -Seconds 90'\""
+            : "sh -c 'trap \"\" HUP; (trap \"\" HUP; sleep 90) & echo \"child=$$ grandchild=$!\"; wait'";
+
+        using var terminal = await PtyProvider.SpawnAsync(CreateShellCommandOptions("KillTreeTest", command), CancellationToken.None);
+        var output = await ReadOutputAsync(terminal, "grandchild=", TimeSpan.FromSeconds(10));
+
+        var childMatch = Regex.Match(output, @"child=(\d+)");
+        var grandchildMatch = Regex.Match(output, @"grandchild=(\d+)");
+        Assert.That(childMatch.Success, Is.True, $"Missing child PID in output:\n{output}");
+        Assert.That(grandchildMatch.Success, Is.True, $"Missing grandchild PID in output:\n{output}");
+
+        var childPid = int.Parse(childMatch.Groups[1].Value);
+        var grandchildPid = int.Parse(grandchildMatch.Groups[1].Value);
+
+        terminal.Kill();
+
+        Assert.That(terminal.WaitForExit(5000), Is.True, "Root process should exit promptly after Kill().");
+        await WaitForProcessExitAsync(childPid, TimeSpan.FromSeconds(5));
+        await WaitForProcessExitAsync(grandchildPid, TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
+    public async Task Kill_WhenCalledRepeatedlyAndConcurrentlyWithDispose_IsIdempotent()
+    {
+        using (var exitedTerminal = await PtyProvider.SpawnAsync(CreateShellCommandOptions("KillAfterExitTest", "exit 0"), CancellationToken.None))
+        {
+            await exitedTerminal.WaitForTerminationAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.DoesNotThrow(() => exitedTerminal.Kill());
+            Assert.DoesNotThrow(() => exitedTerminal.Kill());
+        }
+
+        var terminal = await PtyProvider.SpawnAsync(CreateInteractiveShellOptions("KillConcurrentDisposeTest"), CancellationToken.None);
+        await Task.Delay(200);
+
+        await Task.WhenAll(
+            Task.Run(() => terminal.Kill()),
+            Task.Run(() => terminal.Kill()),
+            Task.Run(() => terminal.Dispose()));
+
+        Assert.That(terminal.WaitForExit(5000), Is.True, "Root process should exit after concurrent Kill/Dispose.");
+    }
+
+    private static async Task WaitForProcessExitAsync(int pid, TimeSpan timeout)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            await process.WaitForExitAsync().WaitAsync(timeout);
+        }
+        catch (ArgumentException)
+        {
+            // Process already exited.
+        }
     }
 
     /// <summary>

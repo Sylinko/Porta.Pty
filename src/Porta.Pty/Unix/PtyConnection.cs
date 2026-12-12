@@ -3,6 +3,8 @@
 
 #if UNIX
 
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -14,10 +16,12 @@ namespace Porta.Pty.Unix;
 internal abstract class PtyConnection : IPtyConnection
 {
     private const int EINTR = 4;
-    private const int ESRCH = 3;
+    private const int SigKill = 9;
 
     private readonly int controller;
     private readonly SafeFileHandle controllerOwner;
+    private readonly long? rootProcessStartTimeUtcTicks;
+    private readonly Lock _stateLock = new();
     private readonly TaskCompletionSource<PtyTermination> termination = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool isDisposed;
 
@@ -34,6 +38,7 @@ internal abstract class PtyConnection : IPtyConnection
 
         this.controller = controller;
         this.Pid = pid;
+        this.rootProcessStartTimeUtcTicks = TryCaptureProcessStartTimeUtcTicks(pid);
         var childWatcherThread = new Thread(ChildWatcherThreadProc)
         {
             IsBackground = true,
@@ -62,44 +67,55 @@ internal abstract class PtyConnection : IPtyConnection
     /// <inheritdoc />
     public void Dispose()
     {
-        if (isDisposed)
+        lock (_stateLock)
         {
-            return;
-        }
+            if (isDisposed)
+            {
+                return;
+            }
 
-        isDisposed = true;
+            try
+            {
+                KillLocked();
+            }
+            catch
+            {
+                // Ignore errors during cleanup - process may have already exited.
+            }
+
+            isDisposed = true;
+        }
 
         ReaderStream?.Dispose();
         WriterStream?.Dispose();
-
-        // Try to kill the process, but don't throw if it already exited
-        if (!termination.Task.IsCompleted)
-        {
-            TryKill();
-        }
         controllerOwner.Dispose();
     }
 
     /// <inheritdoc />
     public void Kill()
     {
-        if (!Kill(controller))
+        lock (_stateLock)
         {
-            var errno = Marshal.GetLastWin32Error();
-            // ESRCH means the process doesn't exist (already exited) - that's OK
-            if (errno != ESRCH)
+            if (isDisposed)
             {
-                throw new InvalidOperationException($"Killing terminal failed with error {errno}");
+                return;
             }
+
+            KillLocked();
         }
     }
 
     /// <inheritdoc />
     public void Resize(int cols, int rows)
     {
-        if (!Resize(controller, cols, rows))
+        lock (_stateLock)
         {
-            throw new InvalidOperationException($"Resizing terminal failed with error {Marshal.GetLastWin32Error()}");
+            ObjectDisposedException.ThrowIf(isDisposed, this);
+
+            if (!Resize(controller, cols, rows))
+            {
+                throw new InvalidOperationException($"Resizing terminal failed with error {Marshal.GetLastWin32Error()}");
+            }
         }
     }
 
@@ -119,11 +135,12 @@ internal abstract class PtyConnection : IPtyConnection
     protected abstract bool Resize(int controller, int cols, int rows);
 
     /// <summary>
-    ///     Kills the terminal process.
+    ///     Sends a signal to a process ID or negative process group ID.
     /// </summary>
-    /// <param name="controller">The fd of the pty controller.</param>
-    /// <returns>True if the function succeeded in killing the process, false otherwise.</returns>
-    protected abstract bool Kill(int controller);
+    /// <param name="pid">The target process ID, or negative PGID.</param>
+    /// <param name="signal">The POSIX signal number.</param>
+    /// <returns>True if the signal was delivered, false otherwise.</returns>
+    protected abstract bool SendSignal(int pid, int signal);
 
     /// <summary>
     ///     OS-specific implementation of waiting on the given process id.
@@ -133,18 +150,69 @@ internal abstract class PtyConnection : IPtyConnection
     /// <returns>True if the function succeeded to get the status of the process, false otherwise.</returns>
     protected abstract bool WaitPid(int pid, ref int status);
 
-    /// <summary>
-    ///     Attempts to kill the process without throwing an exception.
-    /// </summary>
-    private void TryKill()
+    private void KillLocked()
     {
+        var currentPgid = UnixProcessControl.GetProcessGroupId();
+        var foregroundPgid = controllerOwner is { IsInvalid: false, IsClosed: false }
+            ? UnixProcessControl.GetForegroundProcessGroupId(controller)
+            : -1;
+
+        var isVerifiedOwner = false;
+        if (!termination.Task.IsCompleted && Pid > 1 && Pid != Environment.ProcessId)
+        {
+            try
+            {
+                using var process = Process.GetProcessById(Pid);
+                if (!process.HasExited &&
+                    (rootProcessStartTimeUtcTicks is null ||
+                     process.StartTime.ToUniversalTime().Ticks == rootProcessStartTimeUtcTicks.Value))
+                {
+                    isVerifiedOwner = true;
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException)
+            {
+                // Root process exited or could not be inspected.
+            }
+
+            if (isVerifiedOwner || rootProcessStartTimeUtcTicks is null && !termination.Task.IsCompleted)
+            {
+                if (Pid != currentPgid)
+                {
+                    _ = SendSignal(-Pid, SigKill);
+                }
+
+                if (!isVerifiedOwner)
+                {
+                    _ = SendSignal(Pid, SigKill);
+                }
+            }
+        }
+
+        if (foregroundPgid > 1 &&
+            foregroundPgid != currentPgid &&
+            (foregroundPgid != Pid || !isVerifiedOwner))
+        {
+            _ = SendSignal(-foregroundPgid, SigKill);
+        }
+    }
+
+    private static long? TryCaptureProcessStartTimeUtcTicks(int pid)
+    {
+        if (pid <= 1 || pid == Environment.ProcessId)
+        {
+            return null;
+        }
+
         try
         {
-            Kill();
+            using var process = Process.GetProcessById(pid);
+            return process.StartTime.ToUniversalTime().Ticks;
         }
-        catch
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException)
         {
-            // Ignore errors during cleanup - process may have already exited
+            return null;
         }
     }
 
@@ -183,6 +251,19 @@ internal abstract class PtyConnection : IPtyConnection
         };
         termination.SetResult(result);
         ProcessExited?.Invoke(this, new PtyExitedEventArgs(ExitCode));
+    }
+
+    private static class UnixProcessControl
+    {
+        [DllImport("libc", EntryPoint = "tcgetpgrp", SetLastError = true)]
+        private static extern int TcGetPgrp(int fd);
+
+        [DllImport("libc", EntryPoint = "getpgrp", SetLastError = true)]
+        private static extern int GetPgrp();
+
+        public static int GetForegroundProcessGroupId(int fd) => TcGetPgrp(fd);
+
+        public static int GetProcessGroupId() => GetPgrp();
     }
 }
 

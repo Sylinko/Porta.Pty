@@ -23,9 +23,9 @@ internal class PtyConnection : Unix.PtyConnection
     }
 
     /// <inheritdoc />
-    protected override bool Kill(int controller)
+    protected override bool SendSignal(int pid, int signal)
     {
-        return pty_kill(Pid, SIGHUP) != -1;
+        return pty_kill(pid, signal) != -1;
     }
 
     /// <inheritdoc />

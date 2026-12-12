@@ -23,19 +23,9 @@ internal class PtyConnection : Unix.PtyConnection
     }
 
     /// <inheritdoc />
-    protected override bool Kill(int controller)
+    protected override bool SendSignal(int pid, int signal)
     {
-        // First try SIGHUP (standard terminal hangup signal)
-        // This is the proper signal for terminal processes
-        var result = pty_kill(Pid, SIGHUP) != -1;
-
-        // Give a brief moment for graceful shutdown
-        Thread.Sleep(100);
-
-        // Then send SIGKILL to ensure termination (cannot be caught or ignored)
-        pty_kill(Pid, SIGKILL);
-
-        return result;
+        return pty_kill(pid, signal) != -1;
     }
 
     /// <inheritdoc />
